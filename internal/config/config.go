@@ -23,7 +23,9 @@ type Config struct {
 	PublicURL  string
 	LogLevel   slog.Level
 	EnableSend bool
-	Net        netguard.Options
+	// NoElicitation makes write tools take the confirm argument instead of asking through elicitation.
+	NoElicitation bool
+	Net           netguard.Options
 
 	Args         []string
 	ClientID     string
@@ -57,6 +59,7 @@ func Parse(args []string, stderr io.Writer) (*Config, error) {
 	str(&c.PublicURL, "public-url", "", "public base URL of the bridge (default: derived from X-Forwarded-* headers)")
 	str(&level, "log-level", "info", "log level: debug, info (default), warn, error")
 	boolean(&c.EnableSend, "enable-send", "allow sending email (always confirmed by the user)")
+	boolean(&c.NoElicitation, "no-elicitation", "never ask the user through MCP elicitation, even when the client declares it; write tools then require confirm=true (for clients that declare elicitation but cannot show it)")
 	boolean(&c.Net.AllowPrivate, "allow-private-networks", "allow mail servers on private or loopback addresses (disables part of the SSRF protection)")
 	boolean(&c.Net.AllowHTTP, "dev-allow-http", "development only: accept plain http mail servers")
 	boolean(&c.Net.InsecureTLS, "dev-insecure-tls", "development only: skip TLS certificate verification")

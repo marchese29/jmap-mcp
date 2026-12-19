@@ -135,7 +135,7 @@ type mailboxView struct {
 }
 
 func (s *Server) listMailboxes(ctx context.Context, req *mcp.CallToolRequest, in listMailboxesInput) (*mcp.CallToolResult, error) {
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -201,7 +201,7 @@ func clampLimit(l uint64) uint64 {
 }
 
 func (s *Server) searchEmails(ctx context.Context, req *mcp.CallToolRequest, in searchInput) (*mcp.CallToolResult, error) {
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -325,7 +325,7 @@ func (m *mailContext) fetchFull(ctx context.Context, ids []jmap.ID, maxChars int
 }
 
 func (s *Server) getEmail(ctx context.Context, req *mcp.CallToolRequest, in getEmailInput) (*mcp.CallToolResult, error) {
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -351,7 +351,7 @@ type getThreadInput struct {
 }
 
 func (s *Server) getThread(ctx context.Context, req *mcp.CallToolRequest, in getThreadInput) (*mcp.CallToolResult, error) {
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -435,7 +435,7 @@ func isText(t string) bool {
 }
 
 func (s *Server) getAttachment(ctx context.Context, req *mcp.CallToolRequest, in getAttachmentInput) (*mcp.CallToolResult, error) {
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}

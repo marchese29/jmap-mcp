@@ -4,7 +4,7 @@ name: Image
 # from the main branch. Versioned tags (X.Y.Z, X.Y, X, latest) come from the release workflow.
 on:
   push:
-    branches: [main]
+    branches: [main, marchese]
   pull_request:
 
 permissions:
@@ -28,10 +28,11 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/kolapsis/jmap-mcp
+          images: ghcr.io/marchese29/jmap-mcp
           tags: |
             type=ref,event=branch
             type=sha,prefix=sha-
+            type=raw,value=0.3.2-noelicit1,enable=${{ github.ref == 'refs/heads/marchese' }}
           labels: |
             org.opencontainers.image.title=jmap-mcp
             org.opencontainers.image.description=MCP server giving AI assistants OAuth access to JMAP mailboxes

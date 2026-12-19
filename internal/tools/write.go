@@ -123,7 +123,7 @@ func (s *Server) updateEmails(ctx context.Context, req *mcp.CallToolRequest, in 
 	if len(patch) == 0 {
 		return nil, errors.New("set read and/or flagged")
 	}
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -144,7 +144,7 @@ func (s *Server) moveEmails(ctx context.Context, req *mcp.CallToolRequest, in mo
 	if err := checkIDs(in.IDs); err != nil {
 		return nil, err
 	}
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -175,7 +175,7 @@ func (s *Server) createFolder(ctx context.Context, req *mcp.CallToolRequest, in 
 	if name == "" {
 		return nil, errors.New("name is empty")
 	}
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
@@ -240,7 +240,7 @@ func (s *Server) deleteEmails(ctx context.Context, req *mcp.CallToolRequest, in 
 	if err := checkIDs(in.IDs); err != nil {
 		return nil, err
 	}
-	d := newDialog(req)
+	d := s.newDialog(req)
 	m, res, err := s.mail(ctx, d, in.Account)
 	if err != nil || res != nil {
 		return res, err
@@ -612,7 +612,7 @@ func (m *mailContext) upload(ctx context.Context, a attachmentInput) (*email.Bod
 }
 
 func (s *Server) createDraft(ctx context.Context, req *mcp.CallToolRequest, in draftInput) (*mcp.CallToolResult, error) {
-	d := newDialog(req)
+	d := s.newDialog(req)
 	m, res, err := s.mail(ctx, d, in.Account)
 	if err != nil || res != nil {
 		return res, err
@@ -673,7 +673,7 @@ type sendInput struct {
 }
 
 func (s *Server) sendEmail(ctx context.Context, req *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, error) {
-	d := newDialog(req)
+	d := s.newDialog(req)
 	m, res, err := s.mail(ctx, d, in.Account)
 	if err != nil || res != nil {
 		return res, err

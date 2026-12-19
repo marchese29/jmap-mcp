@@ -125,3 +125,17 @@ func TestVacationChangeNeedsConfirmation(t *testing.T) {
 		t.Fatalf("vacation change without confirmation: %s", txt)
 	}
 }
+
+func TestNoElicitationUsesConfirmArgument(t *testing.T) {
+	url := testenv.Replay(t, "testdata/read")
+	acct := &Account{Email: "alice@example.test", Client: &jmapc.Client{HTTP: http.DefaultClient, SessionURL: url}}
+	elicit := func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		t.Error("elicitation was used despite NoElicitation")
+		return &mcp.ElicitResult{Action: "decline"}, nil
+	}
+	s := New(Options{Backend: &staticBackend{accounts: []*Account{acct}}, NoElicitation: true})
+	cs := connectVersion(t, s, elicit, "2025-06-18")
+	if txt, isErr := call(t, cs, "vacation_response", map[string]any{"enabled": true, "text_body": "secret data"}); !isErr || !strings.Contains(txt, "confirm=true") {
+		t.Fatalf("vacation change without confirm under NoElicitation: %s", txt)
+	}
+}

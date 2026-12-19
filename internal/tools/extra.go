@@ -36,7 +36,7 @@ type vacationInput struct {
 }
 
 func (s *Server) vacation(ctx context.Context, req *mcp.CallToolRequest, in vacationInput) (*mcp.CallToolResult, error) {
-	d := newDialog(req)
+	d := s.newDialog(req)
 	m, res, err := s.mail(ctx, d, in.Account)
 	if err != nil || res != nil {
 		return res, err
@@ -146,7 +146,7 @@ type sieveInput struct {
 }
 
 func (s *Server) sieve(ctx context.Context, req *mcp.CallToolRequest, in sieveInput) (*mcp.CallToolResult, error) {
-	d := newDialog(req)
+	d := s.newDialog(req)
 	m, res, err := s.mail(ctx, d, in.Account)
 	if err != nil || res != nil {
 		return res, err

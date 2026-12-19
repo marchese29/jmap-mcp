@@ -46,10 +46,12 @@ type Options struct {
 	Backend     Backend
 	Connector   Connector
 	SendEnabled bool
-	Mode        string
-	Version     string
-	Logger      *slog.Logger
-	Now         func() time.Time
+	// NoElicitation never asks the user through elicitation; write tools then require their confirm argument.
+	NoElicitation bool
+	Mode          string
+	Version       string
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 // Server is an MCP server whose optional tools follow the capabilities of the connected accounts.
@@ -155,8 +157,16 @@ var errNoElicitation = errors.New("the client cannot ask the user")
 // dialog collects user answers across multi round-trip retries (SEP-2322),
 // falling back to direct elicitation on older protocol versions.
 type dialog struct {
-	req     *mcp.CallToolRequest
-	answers map[string]*mcp.ElicitResult
+	req      *mcp.CallToolRequest
+	answers  map[string]*mcp.ElicitResult
+	noElicit bool
+}
+
+// newDialog starts a dialog that follows the server's NoElicitation option.
+func (s *Server) newDialog(req *mcp.CallToolRequest) *dialog {
+	d := newDialog(req)
+	d.noElicit = s.opts.NoElicitation
+	return d
 }
 
 func newDialog(req *mcp.CallToolRequest) *dialog {
@@ -175,6 +185,9 @@ func newDialog(req *mcp.CallToolRequest) *dialog {
 }
 
 func (d *dialog) canElicit() bool {
+	if d.noElicit {
+		return false
+	}
 	caps := d.req.ClientCapabilities()
 	if caps == nil || caps.Elicitation == nil {
 		return false

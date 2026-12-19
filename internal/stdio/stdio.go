@@ -44,7 +44,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		b.mgr = mgr
 		connector = mgr
 	}
-	srv := tools.New(tools.Options{Backend: b, Connector: connector, SendEnabled: cfg.EnableSend, Mode: "stdio", Version: version, Logger: log})
+	srv := tools.New(tools.Options{Backend: b, Connector: connector, SendEnabled: cfg.EnableSend, NoElicitation: cfg.NoElicitation, Mode: "stdio", Version: version, Logger: log})
 	if b.mgr != nil {
 		b.mgr.onChange = func() { srv.Sync(context.WithoutCancel(ctx)) }
 	}

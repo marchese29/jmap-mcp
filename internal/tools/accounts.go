@@ -67,7 +67,7 @@ type connectInput struct {
 }
 
 func (s *Server) connectAccount(ctx context.Context, req *mcp.CallToolRequest, in connectInput) (*mcp.CallToolResult, error) {
-	d := newDialog(req)
+	d := s.newDialog(req)
 	addr := in.Email
 	if addr == "" {
 		r, res, err := d.ask(ctx, "email", &mcp.ElicitParams{
@@ -141,7 +141,7 @@ func (m *mailContext) identities(ctx context.Context) ([]*identity.Identity, err
 }
 
 func (s *Server) listIdentities(ctx context.Context, req *mcp.CallToolRequest, in listIdentitiesInput) (*mcp.CallToolResult, error) {
-	m, res, err := s.mail(ctx, newDialog(req), in.Account)
+	m, res, err := s.mail(ctx, s.newDialog(req), in.Account)
 	if err != nil || res != nil {
 		return res, err
 	}
