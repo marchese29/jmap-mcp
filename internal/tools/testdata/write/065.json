@@ -4,10 +4,6 @@
   "status": 200,
   "content_type": "application/json; charset=utf-8",
   "request": {
-    "using": [
-      "urn:ietf:params:jmap:core",
-      "urn:ietf:params:jmap:sieve"
-    ],
     "methodCalls": [
       [
         "SieveScript/set",
@@ -17,6 +13,10 @@
         },
         "0"
       ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:sieve"
     ]
   },
   "response": {
@@ -25,12 +25,12 @@
         "SieveScript/set",
         {
           "accountId": "c",
-          "oldState": "sda",
-          "newState": "sda"
+          "newState": "state-2",
+          "oldState": "state-2"
         },
         "0"
       ]
     ],
-    "sessionState": "606ebb50"
+    "sessionState": "state-1"
   }
 }

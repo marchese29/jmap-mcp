@@ -4,10 +4,6 @@
   "status": 200,
   "content_type": "application/json; charset=utf-8",
   "request": {
-    "using": [
-      "urn:ietf:params:jmap:core",
-      "urn:ietf:params:jmap:sieve"
-    ],
     "methodCalls": [
       [
         "SieveScript/get",
@@ -16,6 +12,10 @@
         },
         "0"
       ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:sieve"
     ]
   },
   "response": {
@@ -24,20 +24,20 @@
         "SieveScript/get",
         {
           "accountId": "c",
-          "state": "sc2",
           "list": [
             {
+              "blobId": "cg7hinba7njedujki22tkykg7bw2pxwpwq2ah9ktzowffeztge7dmaqfaeapgai",
               "id": "b",
-              "name": "vacation",
-              "blobId": "cffl371evjql1zja0aiunlnutlt1qpfhorq9kxlhcd0sri02jccv1aqfaeapgai",
-              "isActive": true
+              "isActive": true,
+              "name": "vacation"
             }
           ],
-          "notFound": []
+          "notFound": [],
+          "state": "state-10"
         },
         "0"
       ]
     ],
-    "sessionState": "606ebb50"
+    "sessionState": "state-1"
   }
 }

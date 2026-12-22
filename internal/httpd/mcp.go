@@ -33,12 +33,16 @@ const baseHeader = "X-Jmap-Mcp-Base"
 
 func (s *Server) mcpHandler() http.Handler {
 	// The SDK's DNS-rebinding guard would reject a local reverse proxy (127.0.0.1 with a public Host); bearer tokens already prevent rebinding attacks.
-	h := mcp.NewStreamableHTTPHandler(s.serverFor, &mcp.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute, Logger: s.log, DisableLocalhostProtection: true})
+	h := mcp.NewStreamableHTTPHandler(s.serverFor, &mcp.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute, Logger: s.log, Stateless: s.cfg.Stateless, DisableLocalhostProtection: true})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := s.base(r)
 		r.Header.Set(baseHeader, base)
+		metadataURL := s.mount.challengeURL
+		if metadataURL == "" {
+			metadataURL = base + wellKnownPath(protectedResourceMetadata, "/mcp")
+		}
 		auth.RequireBearerToken(s.verify, &auth.RequireBearerTokenOptions{
-			ResourceMetadataURL: base + "/.well-known/oauth-protected-resource/mcp",
+			ResourceMetadataURL: metadataURL,
 			Scopes:              []string{mcpScope},
 		})(h).ServeHTTP(w, r)
 	})
@@ -56,7 +60,7 @@ func (s *Server) verify(ctx context.Context, token string, r *http.Request) (*au
 	if !oauthex.MatchesResource([]string{g.Resource}, s.resource(r)) {
 		return nil, fmt.Errorf("%w: token issued for another resource", auth.ErrInvalidToken)
 	}
-	return &auth.TokenInfo{Scopes: strings.Fields(g.Scope), Expiration: time.Unix(g.ExpiresAt, 0), UserID: g.UserID}, nil
+	return &auth.TokenInfo{Scopes: strings.Fields(g.Scope), Expiration: time.Unix(g.ExpiresAt, 0), UserID: g.UserID, Extra: map[string]any{"client_id": g.ClientID}}, nil
 }
 
 // serverFor returns the MCP server of the authenticated user; each user gets its own.
@@ -68,7 +72,7 @@ func (s *Server) serverFor(r *http.Request) *mcp.Server {
 	s.mu.Lock()
 	srv, ok := s.servers[ti.UserID]
 	if !ok {
-		srv = tools.New(tools.Options{Backend: &userBackend{s: s, user: ti.UserID}, SendEnabled: s.cfg.EnableSend, NoElicitation: s.cfg.NoElicitation, Mode: "http", Version: s.version, Logger: s.log})
+		srv = tools.New(tools.Options{Permissions: s.st, Backend: &userBackend{s: s, user: ti.UserID}, SendEnabled: s.cfg.EnableSend, ReadOnly: s.cfg.ReadOnly, NoElicitation: s.cfg.NoElicitation, MailOnly: s.cfg.MailOnly, Mode: "http", Version: s.version, Title: s.cfg.Name, Logger: s.log})
 		s.servers[ti.UserID] = srv
 	}
 	s.mu.Unlock()
@@ -97,10 +101,18 @@ func (s *Server) client(ctx context.Context, a *store.Account) (*jmapc.Client, e
 		return nil, err
 	}
 	id := a.ID
-	c := s.env.Client(mailauth.Config(h.Meta, h.Registration, ""), a.Token, a.SessionURL, func(t *oauth2.Token) {
+	// A single process refreshes here, so the exchange stays outside the database.
+	cur := a.Token
+	c := s.env.Client(mailauth.Config(h.Meta, h.Registration, ""), a.Token, a.SessionURL, func(redeem func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
+		t, err := redeem(cur)
+		if err != nil {
+			return nil, err
+		}
+		cur = t
 		if err := s.st.UpdateToken(context.Background(), id, t); err != nil {
 			s.log.Error("saving refreshed mail token", "err", err)
 		}
+		return t, nil
 	})
 	s.clients[a.ID] = c
 	return c, nil
@@ -118,11 +130,14 @@ func (b *userBackend) Accounts(ctx context.Context) ([]*tools.Account, error) {
 	}
 	out := make([]*tools.Account, 0, len(rows))
 	for _, r := range rows {
+		if !b.s.env.Serves(r.SessionURL) {
+			continue
+		}
 		c, err := b.s.client(ctx, r)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, &tools.Account{Email: r.Email, Client: c, Default: r.Default})
+		out = append(out, &tools.Account{ID: r.ID, Email: r.Email, Client: c, Default: r.Default})
 	}
 	return out, nil
 }
@@ -183,7 +198,7 @@ func (s *Server) attachment(w http.ResponseWriter, r *http.Request) {
 	}
 	var acct *store.Account
 	for _, a := range rows {
-		if a.Email == c.Email {
+		if a.Email == c.Email && s.env.Serves(a.SessionURL) {
 			acct = a
 		}
 	}

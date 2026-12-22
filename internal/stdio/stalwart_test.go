@@ -34,22 +34,25 @@ func TestStalwartLocalAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.browser = func(u string) error {
-		go func() {
-			redirect, err := sw.Authorize(u, alice, "alice-password-1")
+	browser := func(user, password string) func(string) error {
+		return func(u string) error {
+			redirect, err := sw.Authorize(u, user, password)
 			if err != nil {
-				t.Error(err)
-				return
+				return err
 			}
-			resp, err := http.Get(redirect)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp.Body.Close()
-		}()
-		return nil
+			// The callback handler is served by browserFlow after this function returns.
+			go func() {
+				resp, err := http.Get(redirect)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				resp.Body.Close()
+			}()
+			return nil
+		}
 	}
+	m.browser = browser(alice, "alice-password-1")
 	b := &backend{cfg: cfg, log: log, mgr: m}
 	srv := tools.New(tools.Options{Backend: b, Connector: m, Mode: "stdio"})
 	m.onChange = func() { srv.Sync(ctx) }
@@ -80,16 +83,8 @@ func TestStalwartLocalAccounts(t *testing.T) {
 		t.Fatalf("optional tools not registered after connecting: %d tools", len(tl.Tools))
 	}
 
-	// Device flow.
-	msg, err := m.Connect(ctx, bob, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code := regexp.MustCompile(`code ([A-Z0-9-]+)`).FindStringSubmatch(msg)
-	if code == nil {
-		t.Fatalf("no user code in %q", msg)
-	}
-	if err := sw.ApproveDevice(code[1], bob, "bob-password-1"); err != nil {
+	m.browser = browser(bob, "bob-password-1")
+	if _, err := m.Connect(ctx, bob, false); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
@@ -99,7 +94,7 @@ func TestStalwartLocalAccounts(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("device flow did not complete: %d accounts", len(accts))
+			t.Fatalf("second browser flow did not complete: %d accounts", len(accts))
 		}
 		time.Sleep(time.Second)
 	}
@@ -153,12 +148,51 @@ func hasTool(l *mcp.ListToolsResult, name string) bool {
 	return false
 }
 
+func TestStalwartDeviceFlow(t *testing.T) {
+	keyring.MockInit()
+	sw := testenv.Start(t)
+	user := sw.CreateUser(t, "alice", "alice-password-1")
+	const clientID = "jmap-mcp-device-test"
+	sw.CreateDeviceClient(t, clientID, loopbackURI)
+	cfg := &config.Config{DataDir: t.TempDir(), Net: sw.Net(), ClientID: clientID,
+		Args: []string{"add", "https://" + testenv.Host + "/jmap/session"}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := t.Context()
+	if _, err := AddClient(ctx, cfg, log); err != nil {
+		t.Fatal(err)
+	}
+	m, err := newManager(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	msg, err := m.Connect(ctx, user, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := regexp.MustCompile(`code ([A-Z0-9-]+)`).FindStringSubmatch(msg)
+	if code == nil {
+		t.Fatalf("no user code in %q", msg)
+	}
+	if err := sw.ApproveDevice(code[1], user, "alice-password-1"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		accts, _ := m.Accounts(ctx)
+		if len(accts) == 1 && accts[0].Email == user {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatal("device flow did not complete")
+}
+
 func TestStalwartExternalIdP(t *testing.T) {
 	keyring.MockInit()
 	sw := testenv.Start(t)
 	idp := testenv.StartIdP(t, "stalwart-webui", "alice@"+testenv.Domain)
 	idp.Redirect = regexp.MustCompile(`^http://127[.]0[.]0[.]1:[0-9]+/callback$`)
-	sw.UseIdP(t, idp)
+	sw.UseIdP(t, idp, nil)
 	cfg := &config.Config{DataDir: t.TempDir(), Net: sw.Net()}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
@@ -180,22 +214,7 @@ func TestStalwartExternalIdP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.browser = func(u string) error {
-		go func() {
-			redirect, err := idp.Authorize(u)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp, err := http.Get(redirect)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp.Body.Close()
-		}()
-		return nil
-	}
+	m.browser = idpBrowser(t, idp)
 	if _, err := m.Connect(ctx, idp.Email, false); err == nil || !strings.Contains(err.Error(), idp.Issuer+" does not support dynamic client registration") ||
 		!strings.Contains(err.Error(), "jmap-mcp client add "+idp.Email) {
 		t.Fatalf("expected the static client instructions, got %v", err)
@@ -208,7 +227,7 @@ func TestStalwartExternalIdP(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "connected") {
 		t.Fatalf("connect with the static client: %q %v", msg, err)
 	}
-	if s := idp.Scopes(); len(s) != 1 || s[0] != "openid email offline_access" {
+	if s := idp.Scopes(); len(s) != 1 || s[0] != testenv.IdPScopes {
 		t.Fatalf("requested scopes %q", s)
 	}
 	m.Close()
@@ -238,5 +257,52 @@ func TestStalwartExternalIdP(t *testing.T) {
 			t.Fatalf("refresh %d: rotated token not saved (%d refreshes, same token %v)", i, idp.Refreshes(), rows[0].Token.RefreshToken == old)
 		}
 		m.Close()
+	}
+}
+
+// idpBrowser signs the user in at the test provider and follows its redirect to the local callback.
+func idpBrowser(t *testing.T, idp *testenv.IdP) func(string) error {
+	return func(u string) error {
+		go func() {
+			redirect, err := idp.Authorize(u)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp, err := http.Get(redirect)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+		}()
+		return nil
+	}
+}
+
+// The mail server names the account from preferred_username, which the provider releases only under
+// the profile scope; the provider's email address is outside the mail domain, so it cannot stand in.
+func TestStalwartExternalIdPPreferredUsername(t *testing.T) {
+	keyring.MockInit()
+	sw := testenv.Start(t)
+	idp := testenv.StartIdP(t, "stalwart-webui", "alice@elsewhere.test")
+	idp.Redirect = regexp.MustCompile(`^http://127[.]0[.]0[.]1:[0-9]+/callback$`)
+	sw.UseIdP(t, idp, map[string]any{"claimUsername": "preferred_username", "usernameDomain": testenv.Domain})
+	email := "alice@" + testenv.Domain
+	cfg := &config.Config{DataDir: t.TempDir(), Net: sw.Net(), Args: []string{"add", email}, ClientID: idp.ClientID}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+	if _, err := AddClient(ctx, cfg, log); err != nil {
+		t.Fatal(err)
+	}
+	m, err := newManager(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.browser = idpBrowser(t, idp)
+	msg, err := m.Connect(ctx, email, false)
+	if err != nil || !strings.Contains(msg, "connected") {
+		t.Fatalf("connect: %q %v (requested scopes %q)", msg, err, idp.Scopes())
 	}
 }

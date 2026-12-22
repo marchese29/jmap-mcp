@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -20,6 +21,12 @@ type fakeMail struct {
 	challenges map[string]string
 	refreshes  int
 	closedReg  bool
+	// resource, when set, is published as RFC 9728 metadata; the resource indicators received are recorded.
+	resource       string
+	authResources  []string
+	tokenResources []string
+	loginHints     []string // the login_hint of each authorization request, "" when absent
+	username       string   // the session's username; "alice@example.com" when empty
 }
 
 const mailIssuer = "https://example.com"
@@ -36,6 +43,17 @@ func newFakeMail(t *testing.T) *fakeMail {
 			"token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic"}, "authorization_response_iss_parameter_supported": true,
 		})
 	})
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		resource := f.resource
+		f.mu.Unlock()
+		if resource == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"resource": resource, "authorization_servers": []string{mailIssuer},
+			"scopes_supported": []string{"urn:ietf:params:oauth:scope:mail"}})
+	})
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -48,13 +66,15 @@ func newFakeMail(t *testing.T) *fakeMail {
 	})
 	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if (q.Get("client_id") != "bridge-public" && q.Get("client_id") != "static-client") || q.Get("code_challenge_method") != "S256" || q.Get("login_hint") != "alice@example.com" {
+		if (q.Get("client_id") != "bridge-public" && q.Get("client_id") != "static-client") || q.Get("code_challenge_method") != "S256" || (q.Get("login_hint") != "" && q.Get("login_hint") != "alice@example.com") {
 			http.Error(w, "bad authorization request", http.StatusBadRequest)
 			return
 		}
 		code := "mailcode-" + q.Get("state")[:8]
 		f.mu.Lock()
+		f.loginHints = append(f.loginHints, q.Get("login_hint"))
 		f.challenges[code] = q.Get("code_challenge")
+		f.authResources = append(f.authResources, q.Get("resource"))
 		f.mu.Unlock()
 		u, _ := url.Parse(q.Get("redirect_uri"))
 		u.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}, "iss": {mailIssuer}}.Encode()
@@ -70,6 +90,7 @@ func newFakeMail(t *testing.T) *fakeMail {
 		}
 		switch r.PostFormValue("grant_type") {
 		case "authorization_code":
+			f.tokenResources = append(f.tokenResources, r.PostFormValue("resource"))
 			sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
 			if f.challenges[r.PostFormValue("code")] != base64.RawURLEncoding.EncodeToString(sum[:]) {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
@@ -86,11 +107,12 @@ func newFakeMail(t *testing.T) *fakeMail {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		username := cmp.Or(f.username, "alice@example.com")
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"capabilities":{"urn:ietf:params:jmap:core":{},"urn:ietf:params:jmap:mail":{}},
+		fmt.Fprintf(w, `{"capabilities":{"urn:ietf:params:jmap:core":{},"urn:ietf:params:jmap:mail":{}},
 			"accounts":{"A":{"name":"alice@example.com","isPersonal":true,"accountCapabilities":{"urn:ietf:params:jmap:mail":{}}}},
-			"primaryAccounts":{"urn:ietf:params:jmap:mail":"A"},"username":"alice@example.com","state":"s",
-			"apiUrl":"https://example.com/jmap/","downloadUrl":"https://example.com/jmap/download/{accountId}/{blobId}/{name}?accept={type}","uploadUrl":"https://example.com/jmap/upload/{accountId}/"}`)
+			"primaryAccounts":{"urn:ietf:params:jmap:mail":"A"},"username":%q,"state":"s",
+			"apiUrl":"https://example.com/jmap/","downloadUrl":"https://example.com/jmap/download/{accountId}/{blobId}/{name}?accept={type}","uploadUrl":"https://example.com/jmap/upload/{accountId}/"}`, username)
 	})
 	mux.HandleFunc("/jmap/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer mail-access" {

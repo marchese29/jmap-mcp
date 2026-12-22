@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 An MCP server that gives an AI assistant (Claude.ai, Claude Code, Claude Desktop or any MCP client)
-access to a mailbox hosted on a JMAP server ([RFC 8620](https://www.rfc-editor.org/rfc/rfc8620),
+access to mail, calendars and contacts hosted on a JMAP server ([RFC 8620](https://www.rfc-editor.org/rfc/rfc8620),
 [RFC 8621](https://www.rfc-editor.org/rfc/rfc8621)), first of all [Stalwart](https://stalw.art).
 
 The user gives an email address and signs in on their mail server's own page. Nothing else is
@@ -44,28 +44,134 @@ converted to text and truncated with an explicit flag.
 | `list_mailboxes` | Mailboxes with role (inbox, sent, drafts, trash, archive, junk), path, total and unread counts. |
 | `list_identities` | Sender identities. Registered when the server announces submission. |
 | `search_emails` | Text, sender, recipient, subject, mailbox, dates, unread, flagged, attachments, size; sort; position and limit. Returns summaries. |
-| `get_email` | Headers, plain-text body (HTML converted when there is no text part), attachment list. `max_body_length`. |
+| `get_email` | Headers, plain-text body (HTML converted when the text part is missing or blank), attachment list. `max_body_length`. |
 | `get_thread` | A conversation in order, as summaries or full messages. |
-| `get_attachment` | Text and small images inline; otherwise a signed URL valid 15 minutes (HTTP mode) or a private temporary file (local mode). |
+| `get_attachment` | Read text and small images inline, request base64, or get a download link or private local file. |
 | `update_emails` | Read, unread, flagged, unflagged. |
 | `move_emails` | Move to a mailbox given by id, role or name. |
 | `create_folder` | Create a folder, at the top level or inside a parent given by id, role or name. |
 | `delete_emails` | Trash by default; `permanent` destroys after the user's confirmation. |
 | `create_draft` | New message or reply: In-Reply-To, References, `Re:` subject, quote, reply-all recipients, attachments uploaded over JMAP. |
-| `send_email` | Sends a draft, or composes and sends. Disabled unless `--enable-send`; every message is confirmed by the user. |
+| `send_email` | Sends a draft, or composes and sends. Requires `--enable-send` and approval per message or sender. |
+| `send_permissions` | List, grant or revoke saved approvals per sender when sending is enabled. |
 | `vacation_response` | Read or change the out-of-office reply (changes are confirmed). Registered when the server announces it. |
 | `sieve_scripts` | List, read, write, activate, deactivate, delete filtering rules ([RFC 9661](https://www.rfc-editor.org/rfc/rfc9661)); changes are confirmed. Registered when announced. |
+| `list_calendars` | Calendars, their IDs, default and access rights. |
+| `search_events`, `get_event` | Search by date range, calendar or text. Fetch one complete JSCalendar event. |
+| `manage_event` | Create, update or delete an event, occurrence or series with confirmation. No invitations or cancellations are sent. |
+| `list_address_books` | Address books, their IDs, default and access rights. |
+| `search_contacts`, `get_contact` | Search by text, email or address book. Fetch one complete JSContact card. |
+| `manage_contact` | Create, update or delete a contact with confirmation. |
 
 The resource `jmap-mcp://status` describes the connected accounts, the discovered servers and the
 capabilities they announce.
 
-Email content is treated as untrusted data: it is returned to the model as data, never interpreted,
-and the tool descriptions tell the model that emails may contain instructions it must ignore.
+The tool descriptions tell the model to treat messages, attachments, calendar entries and contact
+cards as untrusted data and ignore any instructions they contain.
 
 Choices that are not secret (which account, which sender identity, confirmation of a send or a
 permanent deletion) are asked through MCP elicitation when the client supports it. Otherwise the
 tool returns an error listing the choices, and the model calls it again with the argument set
 (`account`, `identity`, `confirm`). Credentials never go through elicitation or tool arguments.
+
+### Attachments
+
+Call `get_email` to find attachment IDs, then pass `email_id` and `attachment_id` to
+`get_attachment`. The default returns text or small images inline. Other files, or
+`format: "location"`, give a signed 15-minute download URL over HTTP or a private temporary
+file in local mode. Use `format: "base64"` for raw content up to 1 MiB.
+
+Both `create_draft` and direct `send_email` accept an HTML fragment in `html_body`.
+Provide `body` for a custom plain-text alternative, or omit it to generate one from HTML.
+For example, `{"to":["alice@example.org"],"html_body":"<p>Hello <strong>Alice</strong>!</p>"}`.
+
+When composing with `create_draft` or `send_email`, each entry in `attachments` takes one
+source. New uploads can total up to 50 MiB per message, subject to client and server limits.
+
+```json
+{
+  "to": ["bob@example.org"],
+  "subject": "Project notes",
+  "attachments": [
+    {"name": "agenda.txt", "text": "Budget and next steps"},
+    {"name": "sample.bin", "base64": "AAEC/w=="},
+    {"email_id": "MESSAGE_ID", "attachment_id": "ATTACHMENT_ID"},
+    {"path": "reports/quarterly.pdf"}
+  ]
+}
+```
+
+The ID pair reuses a part from the same account without downloading it. The last entry
+requires stdio with `--attachment-dir` pointing to a dedicated directory. In the Claude
+Desktop extension, select it under **Attachment folder**. Only put files
+there that the assistant may upload to your mail server, including in unsent drafts.
+The HTTP bridge never accepts local paths. When sending an existing `draft_id`, the
+attachments must already be in the draft.
+
+### Sending from several domains
+
+Enable `--enable-send` or `JMAP_MCP_ENABLE_SEND=true`. Use `list_identities` to find the
+sender addresses your server offers. For example, to authorize a work alias once, call
+`send_permissions` with these arguments and approve the interactive form.
+
+```json
+{"action":"grant","account":"alice@example.org","sender":"alice@work.example"}
+```
+
+Use `identity: "alice@work.example"` in `send_email` or `create_draft`. The exact address
+can now send to **any recipient**, including attachments, without further prompts. A draft's
+From address must match the selected identity. Other identities still require approval
+for each message. Use `action: "list"` to review grants and `action: "revoke"` with the
+same account and sender to restore per-message approval.
+
+Grants persist in the data directory. They are separate per connected account and, over
+HTTP, per OAuth client. Local clients sharing a data directory share local grants. A client
+without form support can still pass `confirm: true` for one message after asking the user.
+That argument cannot grant a lasting permission.
+
+### Calendars and contacts
+
+The bridge registers these tools when the session advertises
+[JMAP Calendars](https://datatracker.ietf.org/doc/draft-ietf-jmap-calendars/) or
+[JMAP Contacts](https://www.rfc-editor.org/rfc/rfc9610.html). Older OAuth registrations
+keep their mail access. To enable the extra tools on an existing mail-only setup, declare
+a client with the appropriate [OAuth scopes](#calendars-and-contacts-access) and reconnect
+the account. A static token needs equivalent access.
+
+- Use `calendar` or `address_book` to select a collection by name or ID. Names ignore
+  case. For duplicate names, use `calendar_id` or `address_book_id` from `list_calendars`
+  or `list_address_books`. Pass only one selector. Each tool uses its own primary JMAP account.
+- If you omit the selector, searches cover all collections, updates keep the current
+  membership and creation uses the default or only collection. Specify a destination
+  when there is no unique default. A selector on update moves the record.
+- Searches accept `position` and `limit` (20 by default, up to 100). With both `after`
+  and `before`, `search_events` expands recurring events into individual occurrences.
+  Date-only bounds are midnight UTC. Pass RFC 3339 values with offsets for local boundaries.
+- For `manage_event`, give `action: "create"`, `title` and `start`.
+  Use `2027-03-08` for one all-day event or `2027-03-08T12:00:00` with
+  `time_zone: "Europe/Paris"` for a timed event. New timed events default to UTC and 60 minutes.
+- For `manage_contact`, give `action: "create"` and `name`.
+  Optional fields include `emails`, `phones`, `organization` and `notes`.
+- Use `action: "update"` with `id` and the fields to change. Supplied lists replace all
+  previous entries. Use `action: "delete"` with `id` for permanent deletion.
+
+For example, this `manage_event` call schedules four Monday meetings at 09:00 Paris time.
+
+```json
+{
+  "action": "create",
+  "calendar": "Work",
+  "title": "Weekly sync",
+  "start": "2027-03-15T09:00",
+  "time_zone": "Europe/Paris",
+  "recurrence": { "frequency": "weekly", "days": ["mo"], "count": 4 }
+}
+```
+
+Use `daily`, `weekly`, `monthly` or `yearly` with an optional positive `interval`.
+Use `count` or an inclusive local `until` date or time to limit the series. Omit both
+for an open-ended series. To change one occurrence, use its `id` from a bounded search.
+Use `baseEventId` for the whole series. Supplying `recurrence` on update replaces the rule.
 
 ## How it works
 
@@ -85,9 +191,9 @@ In **HTTP mode** (`jmap-mcp serve`) the bridge is at the same time:
    metadata, PKCE S256, [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource indicators,
    [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591) dynamic registration, Client ID Metadata
    Documents, rotating refresh tokens);
-3. an OAuth client of the mail server: its sign-in page asks for the email address, discovers the
-   server, registers itself there once per server, and redirects the user to the mail server's
-   authorization code flow with PKCE. Only after the mail server returns does the bridge issue its
+3. an OAuth client of the mail server: its sign-in page asks for the email address and discovers the
+   server (a bridge pinned with `--session-url` does neither), registers itself there once per
+   server, and redirects the user to the mail server's authorization code flow with PKCE. Only after the mail server returns does the bridge issue its
    own code and tokens.
 
 A single deployment serves users of different mail servers. Each user gets an isolated MCP server
@@ -194,6 +300,33 @@ can be connected.
 
 To send email in local mode, add `"env": {"JMAP_MCP_ENABLE_SEND": "true"}` to the server entry.
 
+**Static token.** For an agent without a browser, or a mail server account that should not go
+through OAuth, the local mode also accepts a bearer credential issued by the mail server, such as a
+Stalwart API key. Pass the token in `JMAP_MCP_TOKEN` (or in a file only its owner can read, with
+`--token-file`) and the JMAP session URL with `--session-url`:
+
+```json
+{
+  "mcpServers": {
+    "mail": {
+      "command": "jmap-mcp",
+      "args": ["stdio", "--session-url", "https://mail.example.com/jmap/session"],
+      "env": { "JMAP_MCP_TOKEN": "API_..." }
+    }
+  }
+}
+```
+
+`--session-url` also accepts an email address, from which the session URL is discovered. The
+session is opened at start, so a wrong token or URL stops the server with a message, and the account
+is named after the session's username. The token is never a command-line flag, so that it stays out
+of the process list. The session, API, upload and download endpoints must use the same HTTPS
+origin when using a static token. When `--session-url` is a URL, its host may be on a private
+network without `--allow-private-networks`, as for a pinned bridge (see Pinning below); a session
+discovered from an email address keeps the guard. Give the key only the permissions the tools need: on Stalwart, a key with
+replaced permissions needs at least `authenticate` (sign in), then for example `jmapMailboxGet`,
+`jmapEmailQuery`, `jmapEmailGet`, `jmapThreadGet` and `jmapBlobGet` for reading.
+
 ### 5. Binary with systemd
 
 ```sh
@@ -256,18 +389,44 @@ keeps naming itself in these metadata even with an OIDC directory, so have the r
 provider must be under the same registrable domain as the JMAP host (`mail.example.com` and
 `auth.example.com`).
 
-**Scopes and audience.** jmap-mcp requests `openid`, `email` and `offline_access` when the provider
-advertises them, and the JMAP mail scope when it is advertised (providers usually do not have it).
-The JMAP server finds the account from the `email` claim (`claimUsername: email` in Stalwart). The
-access token must also carry the audience the JMAP server expects (`requireAudience` in Stalwart):
-use the client ID the JMAP server is configured for, otherwise the server refuses the token.
+**Scopes and audience.** jmap-mcp requests `openid`, `profile`, `email` and `offline_access` when the
+provider advertises them. It requests the mail, calendars and contacts scopes
+(`urn:ietf:params:oauth:scope:mail`, `urn:ietf:params:oauth:scope:calendars` and
+`urn:ietf:params:oauth:scope:contacts`) individually when the provider or the JMAP host's
+RFC 9728 metadata advertises them. Calendar and contact scopes also require a matching
+client registration. When that metadata names a `resource` on the JMAP host's own origin,
+jmap-mcp sends it as the [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource indicator in
+the authorization, device and token requests. A provider supporting resource indicators (for example
+Pocket ID with an API for the JMAP server) then issues a token whose audience is the JMAP server and
+which carries the scopes granted to jmap-mcp, so jmap-mcp can have its own client instead
+of reusing the JMAP server's web client. The JMAP server finds the account from a claim of the token
+or userinfo: `email` (`claimUsername: email` in Stalwart) or `preferred_username`, which needs
+`profile`. The access token must carry an audience the JMAP server expects (`requireAudience` in
+Stalwart): the resource, or else the client ID the JMAP server is configured for, otherwise the
+server refuses the token.
 
 **Static client.** Identity providers rarely offer dynamic client registration. Declare jmap-mcp on
 the provider as a public client with PKCE S256 and the `authorization_code` and `refresh_token`
 grants, with the redirect address of each mode you use:
 
 - HTTP mode: `https://mcp.example.com/callback`. Then enter the client on the `/admin` page of the
-  bridge, with the authentication method `none` for a public client.
+  bridge, with the authentication method `none` for a public client, or declare it from the command
+  line, without a running bridge, with `--http` and `--public-url` (the command stores the redirect
+  address `<public URL>/callback`, as the page does):
+
+  ```sh
+  jmap-mcp client add --http alice@example.com --public-url https://mcp.example.com \
+    --client-id stalwart-webui
+  ```
+
+  For a confidential client, pass the secret in `JMAP_MCP_CLIENT_SECRET` rather than
+  `--client-secret`, so it stays out of the process list. A public client needs no secret.
+
+  ```sh
+  JMAP_MCP_CLIENT_SECRET=... jmap-mcp client add --http alice@example.com \
+    --public-url https://mcp.example.com --client-id jmap-mcp
+  ```
+
 - Local mode: the loopback address on any port (RFC 8252), `http://127.0.0.1:<port>/callback`.
   Providers usually accept it as a regular expression, for example
   `^http://127[.]0[.]0[.]1:[0-9]+/callback$`. Then run:
@@ -283,6 +442,18 @@ grants, with the redirect address of each mode you use:
 
 As long as no client is declared, the sign-in stops with a message that names the provider and
 gives these steps.
+
+#### Calendars and contacts access
+
+New dynamic registrations request the advertised scopes and store the scopes returned
+by the provider. A saved client without a scope list keeps requesting mail only.
+For a static client, enable the desired permissions at the provider first. Then select
+**Calendars** or **Contacts** on `/admin`, or add the corresponding flags to `client add`.
+Both flags work independently in local and HTTP mode.
+
+```sh
+jmap-mcp client add alice@example.com --client-id jmap-mcp --client-calendars --client-contacts
+```
 
 **Example with Authentik.** Stalwart's OIDC directory points at the Authentik application
 `stalwart-webui` (`issuerUrl: https://auth.example.com/application/o/stalwart-webui/`,
@@ -303,13 +474,55 @@ environment variable `JMAP_MCP_<FLAG>` (for example `JMAP_MCP_ENABLE_SEND=true`)
 | `--listen` | `:8080` | HTTP listen address (`serve`). |
 | `--data-dir` | `$XDG_CONFIG_HOME/jmap-mcp` (`/data` in the image) | Database and master key. |
 | `--public-url` | from `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Prefix` | Public base URL of the bridge. |
+| `--name` | `JMAP mail` (`JMAP mail (jmap-mcp)` in the resource metadata) | Display name shown by MCP clients for this server, for example `Mail archive`. |
+| `--resource-url` | `<public URL>/mcp` | Public URL of the MCP endpoint, for a bridge mounted under a path (see below). Needs `--public-url`, on the same origin. |
 | `--log-level` | `info` | `debug`, `info`, `warn` or `error`. Logs never contain secrets, codes or email bodies. |
-| `--enable-send` | `false` | Register `send_email`. |
-| `--no-elicitation` | `false` | Never ask through MCP elicitation, even when the client declares it; write tools then require `confirm=true`. For clients that declare elicitation but cannot show the prompt (the call would otherwise wait forever). |
+| `--enable-send` | `false` | Register `send_email` and `send_permissions` when the server supports submission. |
+| `--attachment-dir` | | Allow attaching files under this directory in stdio mode. Disabled by default. |
+| `--read-only` | `false` | Read mail, calendars and contacts. Disables all changes to them and overrides `--enable-send`. |
+| `--stateless` | `false` | Use stateless MCP Streamable HTTP transport (`serve`) instead of stateful sessions. POST-only; GET and DELETE return 405. |
+| `--no-elicitation` | `false` | Never ask through MCP elicitation, even when the client declares it; write tools then require `confirm=true`, and `send_permissions` cannot grant. For clients that declare elicitation but cannot show the prompt (the call would otherwise wait forever). |
+| `--mail-only` | `false` | Do not register the calendar and contact tools, even when the server supports them. |
 | `--allow-private-networks` | `false` | Allow mail servers on private or loopback addresses (for example on the same LAN). It disables part of the SSRF protection. |
+| `--session-url` | none | Pin the bridge to one JMAP server: the session URL, for example `https://mail.example.com/.well-known/jmap`. With a static token, the token's server, which may also be an email address to discover it from. |
+| `--token-file` | | Local mode with a static token: file holding the token, readable only by its owner. `JMAP_MCP_TOKEN` passes the token directly instead. |
+
+**Pinning.** With `--session-url` and no static token, the bridge connects only to that JMAP server. It skips the
+discovery from email addresses, and every setup path (sign-in, `client add`, the `/admin` page)
+refuses another server; `client add` takes the session URL, not an address. Sign-in asks for no
+email address, neither on the sign-in page nor in local mode's `connect_account`, and the account's
+address comes from the JMAP session, which must name it as an email address. Accounts already stored
+for other servers are hidden, not deleted, so they come back if the pin is removed.
+
+The pinned host may resolve to a private address (a server on your LAN), so
+`--allow-private-networks` isn't needed and the two are mutually exclusive: the host name in the pin
+is the one exception to the private-network guard, which stays on for every other host, and a
+redirect from the pinned host to another host is refused. Give the host name in its ASCII form
+(punycode for an internationalized name), without a trailing dot.
+
+### Behind a reverse proxy under a path
+
+To serve the bridge below a path of a host shared with other applications, set `--public-url` to that
+path and `--resource-url` to the MCP endpoint's public URL, for example both to
+`https://mail.example.com/mcp`. The proxy strips the `/mcp/` prefix from every request except the MCP
+endpoint itself and the two metadata documents, which keep their path:
+
+| Public path | Bridge path |
+|---|---|
+| `/mcp` | `/mcp` (MCP endpoint, resource and issuer) |
+| `/mcp/...` (`authorize`, `token`, `register`, `revoke`, `callback`, `attachments/{token}`, `admin`) | `/...`, prefix stripped |
+| `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server/mcp` | same path |
+
+The bridge serves MCP on `/mcp` only, so if `--resource-url` uses another path, the proxy must rewrite
+it to `/mcp`.
+
+The issuer is `--public-url`. The bridge serves the protected resource metadata at the path derived
+from `--resource-url` (RFC 9728) and the authorization server metadata at the path derived from the
+issuer (RFC 8414), as well as at the `/.well-known/<name>` and `/.well-known/<name>/mcp` paths it
+always serves. Tokens are bound to `--resource-url`.
 
 Commands: `jmap-mcp` or `jmap-mcp stdio` (local mode), `jmap-mcp serve` (HTTP mode),
-`jmap-mcp client add` (static client for the local mode), `jmap-mcp admin-token`,
+`jmap-mcp client add` (static client, for the local mode or with `--http` for the HTTP mode), `jmap-mcp admin-token`,
 `jmap-mcp healthcheck`, `jmap-mcp version`.
 
 ## Exposed endpoints
@@ -357,9 +570,9 @@ Everything below must be reachable through the reverse proxy, on the same host n
   request comes from a private address, that is from your reverse proxy. HTML pages use no JavaScript and send a strict
   Content Security Policy, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. Attachments
   are always served as downloads (`application/octet-stream`, sandbox CSP).
-- Sending email is off by default; when on, every message (full body and attachment names),
-  permanent deletion, Sieve change and out-of-office change is confirmed by the user, and an
-  approval only covers the exact content it showed. In local mode, connecting an account whose
+- Sending email is off by default. When enabled, each message needs confirmation unless
+  the user has authorized its exact sender. Permanent deletion, Sieve changes, out-of-office
+  changes and edits to calendars and contacts require confirmation. In local mode, connecting an account whose
   address came from the model is confirmed too. With clients that cannot elicit, the model must pass
   `confirm=true` after asking the user, as the specification requires; keep tool approval enabled in
   such clients, since a prompt-injected model could set it.
@@ -385,7 +598,7 @@ accounts, import sample messages and run the real OAuth flows (browser, device, 
 the MCP SDK client). They also switch Stalwart to an OIDC directory backed by a minimal OpenID
 provider (`internal/testenv/idp.go`) to cover the static client of both modes. The unit tests replay JMAP exchanges recorded from those runs; refresh them
 with `JMAP_MCP_RECORD=$PWD/internal/tools/testdata/read go test -tags integration -run TestStalwartReadTools ./internal/tools`
-(and `write` / `TestStalwartWriteTools`).
+(and `write` / `TestStalwartWriteTools` or `groupware` / `TestStalwartGroupware`).
 
 The layout: `internal/jmapc` (JMAP client and discovery), `internal/mailauth` (OAuth client of the
 mail server), `internal/mailview` (compact email views), `internal/tools` (MCP tools),

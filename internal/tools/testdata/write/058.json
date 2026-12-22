@@ -4,19 +4,19 @@
   "status": 200,
   "content_type": "application/json; charset=utf-8",
   "request": {
-    "using": [
-      "urn:ietf:params:jmap:core",
-      "urn:ietf:params:jmap:sieve"
-    ],
     "methodCalls": [
       [
         "SieveScript/validate",
         {
           "accountId": "c",
-          "blobId": "edknvyopkkglsxnau2kvit2bdndxgpgwcmnnqftxyistjbirpnwvuauz79x0mbq"
+          "blobId": "edknvyopkkglsxnau2kvit2bdndxgpgwcmnnqftxyistjbirpnwvuaxhvp30qbq"
         },
         "0"
       ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:sieve"
     ]
   },
   "response": {
@@ -30,6 +30,6 @@
         "0"
       ]
     ],
-    "sessionState": "606ebb50"
+    "sessionState": "state-1"
   }
 }

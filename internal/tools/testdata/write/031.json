@@ -4,10 +4,6 @@
   "status": 200,
   "content_type": "application/json; charset=utf-8",
   "request": {
-    "using": [
-      "urn:ietf:params:jmap:core",
-      "urn:ietf:params:jmap:mail"
-    ],
     "methodCalls": [
       [
         "Email/set",
@@ -62,7 +58,7 @@
               ],
               "attachments": [
                 {
-                  "blobId": "ed3eazvl0knf0fcockeihpvgucularrlciappke97lmpahza2rqd7auz79x0mbq",
+                  "blobId": "ed3eazvl0knf0fcockeihpvgucularrlciappke97lmpahza2rqd7axgvp30qbq",
                   "name": "agenda.txt",
                   "type": "text/plain",
                   "disposition": "attachment"
@@ -73,6 +69,10 @@
         },
         "0"
       ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
     ]
   },
   "response": {
@@ -81,20 +81,20 @@
         "Email/set",
         {
           "accountId": "c",
-          "oldState": "sby",
-          "newState": "sca",
           "created": {
             "draft": {
+              "blobId": "cbdwreuxsksffwywh707qiwbisaqj7ozsrrzengmual9dunpbw9mkaqaa2",
               "id": "maaaaah",
-              "threadId": "d",
-              "blobId": "cbyosazhj2vlpuwti731w3dv9rhpx0at7dmwqli3xgwybplh2hsxoaqaa2",
-              "size": 990
+              "size": 983,
+              "threadId": "d"
             }
-          }
+          },
+          "newState": "state-11",
+          "oldState": "state-9"
         },
         "0"
       ]
     ],
-    "sessionState": "606ebb50"
+    "sessionState": "state-1"
   }
 }

@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -35,7 +36,16 @@ func oauthError(w http.ResponseWriter, status int, code, desc string) {
 	writeJSON(w, status, map[string]string{"error": code, "error_description": desc})
 }
 
-func (s *Server) resource(r *http.Request) string { return s.base(r) + "/mcp" }
+// defaultResourceName is the protected resource name shown by clients when no display name is configured.
+const defaultResourceName = "JMAP mail (jmap-mcp)"
+
+// resource returns the public URL of the MCP endpoint.
+func (s *Server) resource(r *http.Request) string {
+	if s.mount.resource != "" {
+		return s.mount.resource
+	}
+	return s.base(r) + "/mcp"
+}
 
 func (s *Server) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -44,7 +54,7 @@ func (s *Server) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 		AuthorizationServers:   []string{s.base(r)},
 		ScopesSupported:        []string{mcpScope},
 		BearerMethodsSupported: []string{"header"},
-		ResourceName:           "JMAP mail (jmap-mcp)",
+		ResourceName:           cmp.Or(s.cfg.Name, defaultResourceName),
 	})
 }
 
@@ -186,7 +196,7 @@ func (s *Server) lookupClient(ctx context.Context, id string) (*store.Client, er
 	if err != nil || u.Path == "" || u.Path == "/" || u.Fragment != "" {
 		return nil, errors.New("invalid client id URL")
 	}
-	if err := s.env.Net.CheckURL(id); err != nil {
+	if err := s.cfg.Net.CheckURL(id); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, id, nil)
@@ -194,7 +204,7 @@ func (s *Server) lookupClient(ctx context.Context, id string) (*store.Client, er
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.env.HTTP.Do(req)
+	resp, err := s.cimdHTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -207,16 +217,22 @@ func (s *Server) lookupClient(ctx context.Context, id string) (*store.Client, er
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
 		AuthMethod   string   `json:"token_endpoint_auth_method"`
+		AuthMethods  []string `json:"token_endpoint_auth_methods_supported"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<10)).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("client metadata document: %w", err)
 	}
-	if doc.ClientID != id || len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > 10 || (doc.AuthMethod != "" && doc.AuthMethod != "none") {
+	if doc.ClientID != id || len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > 10 || !acceptsPublicClient(doc.AuthMethod, doc.AuthMethods) {
 		return nil, errors.New("client metadata document: client_id mismatch, no redirect_uris or unsupported authentication")
 	}
 	for _, u := range doc.RedirectURIs {
 		if !validRedirectURI(u) {
 			return nil, errors.New("client metadata document: invalid redirect URI")
+		}
+		// A client that prefers a key must not be served as a public client on a loopback redirect:
+		// any local program could receive the code there and redeem it with its own PKCE verifier.
+		if doc.AuthMethod != "" && doc.AuthMethod != "none" && isLoopbackRedirect(u) {
+			return nil, errors.New("client metadata document: loopback redirect for a client that prefers key authentication")
 		}
 	}
 	cl := &store.Client{ClientID: id, ClientName: truncate(doc.ClientName, 200), RedirectURIs: doc.RedirectURIs, AuthMethod: "none"}
@@ -227,6 +243,19 @@ func (s *Server) lookupClient(ctx context.Context, id string) (*store.Client, er
 	s.cimd[id] = cachedClient{client: cl, expires: time.Now().Add(10 * time.Minute)}
 	s.mu.Unlock()
 	return cl, nil
+}
+
+// acceptsPublicClient reports whether a client metadata document allows the public-client flow (PKCE, no client
+// authentication), the only one this server offers to such clients. The singular token_endpoint_auth_method is a
+// preference; a document that also lists token_endpoint_auth_methods_supported (MCP SEP-3149, as ChatGPT publishes)
+// may name another preferred method and still accept "none", in which case the client uses "none".
+func acceptsPublicClient(method string, methods []string) bool {
+	return method == "" || method == "none" || slices.Contains(methods, "none")
+}
+
+func isLoopbackRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "http" && isLoopback(u.Hostname())
 }
 
 // pending is an authorization request between /authorize and /callback.
@@ -241,6 +270,7 @@ type pending struct {
 	Email         string `json:"email,omitempty"`
 	Issuer        string `json:"issuer,omitempty"`
 	SessionURL    string `json:"session_url,omitempty"`
+	MailResource  string `json:"mail_resource,omitempty"`
 	Verifier      string `json:"verifier,omitempty"`
 	Nonce         string `json:"nonce,omitempty"`
 	Cookie        string `json:"cookie,omitempty"`
@@ -313,18 +343,27 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.TrimSpace(r.PostFormValue("email"))
-	if _, err := jmapc.Domain(email); err != nil {
+	if s.env.PinnedURL != "" {
+		email = "" // the session names the account's address
+	} else if _, err := jmapc.Domain(email); err != nil {
 		s.loginPage(w, id, p, "Enter a valid email address.")
 		return
 	}
 	srv, err := s.env.Discover(r.Context(), email)
 	if err != nil {
-		s.log.Info("discovery failed", "domain", domainOf(email), "err", err)
-		s.loginPage(w, id, p, "No compatible mail server was found for this address (JMAP with OAuth is required).")
+		var msg string
+		if pinned := s.env.PinnedHost(); pinned != "" {
+			s.log.Info("pinned server discovery failed", "server", pinned, "err", err)
+			msg = "The mail server " + pinned + " could not be used for sign-in (JMAP with OAuth is required)."
+		} else {
+			s.log.Info("discovery failed", "domain", domainOf(email), "err", err)
+			msg = "No compatible mail server was found for this address (JMAP with OAuth is required)."
+		}
+		s.loginPage(w, id, p, msg)
 		return
 	}
 	callback := s.base(r) + "/callback"
-	h, err := s.mailHost(r.Context(), srv.Meta, callback)
+	h, err := s.mailHost(r.Context(), srv, callback)
 	if err != nil {
 		s.log.Warn("mail server registration failed", "issuer", srv.Meta.Issuer, "err", err)
 		msg := "The authorization server " + srv.Meta.Issuer + " refused to register this bridge as an OAuth client. The operator of the bridge can declare a client there for the redirect address below, then enter it on the /admin page of the bridge."
@@ -335,7 +374,7 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 			map[string]string{"Redirect address": callback, "Authorization server": srv.Meta.Issuer})
 		return
 	}
-	p.Email, p.Issuer, p.SessionURL, p.Verifier, p.Nonce = strings.ToLower(email), srv.Meta.Issuer, srv.SessionURL, oauth2.GenerateVerifier(), store.RandomToken("")
+	p.Email, p.Issuer, p.SessionURL, p.MailResource, p.Verifier, p.Nonce = strings.ToLower(email), srv.Meta.Issuer, srv.SessionURL, srv.Resource, oauth2.GenerateVerifier(), store.RandomToken("")
 	p.Cookie = store.RandomToken("")
 	if err := s.st.SaveAuthRequest(r.Context(), id, p, requestTTL); err != nil {
 		s.page(w, http.StatusInternalServerError, "Error", "Please retry.", nil)
@@ -343,8 +382,12 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: authCookie, Value: p.Cookie, Path: "/", MaxAge: int(requestTTL.Seconds()), //nolint:gosec // Secure is off only for a plain-http development URL
 		HttpOnly: true, Secure: strings.HasPrefix(s.base(r), "https://"), SameSite: http.SameSiteLaxMode})
-	cfg := mailauth.Config(h.Meta, h.Registration, callback)
-	http.Redirect(w, r, cfg.AuthCodeURL(id, oauth2.S256ChallengeOption(p.Verifier), oauth2.SetAuthURLParam("login_hint", p.Email), oauth2.SetAuthURLParam("nonce", p.Nonce)), http.StatusFound) //nolint:gosec // the discovered mail authorization endpoint
+	cfg := mailauth.AuthConfig(h.Meta, h.Registration, callback, srv.ResourceScopes)
+	opts := append(mailauth.ResourceOptions(p.MailResource), oauth2.S256ChallengeOption(p.Verifier), oauth2.SetAuthURLParam("nonce", p.Nonce))
+	if p.Email != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", p.Email))
+	}
+	http.Redirect(w, r, cfg.AuthCodeURL(id, opts...), http.StatusFound) //nolint:gosec // the discovered mail authorization endpoint
 }
 
 const authCookie = "jmap_mcp_auth"
@@ -361,7 +404,8 @@ func domainOf(email string) string {
 }
 
 // mailHost returns this bridge's client registration at the mail authorization server, registering it if needed.
-func (s *Server) mailHost(ctx context.Context, meta *mailauth.Meta, callback string) (*store.Host, error) {
+func (s *Server) mailHost(ctx context.Context, srv *mailauth.Server, callback string) (*store.Host, error) {
+	meta := srv.Meta
 	h, err := s.st.Host(ctx, meta.Issuer, hostKind)
 	if err == nil && (h.Registration.Static || slices.Contains(h.Registration.RedirectURIs, callback)) {
 		if !h.Registration.Static && !reflect.DeepEqual(h.Meta, meta) {
@@ -375,7 +419,7 @@ func (s *Server) mailHost(ctx context.Context, meta *mailauth.Meta, callback str
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	reg, err := s.env.Register(ctx, meta, "jmap-mcp bridge", []string{callback}, true)
+	reg, err := s.env.Register(ctx, meta, "jmap-mcp bridge", []string{callback}, true, srv.ResourceScopes...)
 	if err != nil {
 		return nil, err
 	}
@@ -399,6 +443,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		s.redirectError(w, r, p, "access_denied", "the mail server refused: "+e)
 		return
 	}
+	if !s.env.Serves(p.SessionURL) {
+		s.redirectError(w, r, p, "access_denied", "this bridge no longer connects to that mail server")
+		return
+	}
 	h, err := s.st.Host(r.Context(), p.Issuer, hostKind)
 	if err != nil {
 		s.redirectError(w, r, p, "server_error", "unknown mail server")
@@ -409,7 +457,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := mailauth.Config(h.Meta, h.Registration, s.base(r)+"/callback")
-	tok, err := cfg.Exchange(s.env.Context(r.Context()), q.Get("code"), oauth2.VerifierOption(p.Verifier))
+	tok, err := cfg.Exchange(s.env.Context(r.Context()), q.Get("code"), append(mailauth.ResourceOptions(p.MailResource), oauth2.VerifierOption(p.Verifier))...)
 	var sub string
 	if err == nil {
 		sub, err = mailauth.IDTokenSubject(h.Meta, tok, cfg, p.Nonce)
@@ -430,15 +478,17 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The user is the subject of the verified ID token; without OpenID, the session (same domain as the issuer) names it.
-	subject, email := sub, p.Email
+	subject := sub
 	if subject == "" {
 		subject = sess.Username
 	}
 	if subject == "" {
 		subject = p.Email
 	}
-	if strings.Contains(sess.Username, "@") {
-		email = strings.ToLower(sess.Username)
+	email, err := mailauth.AccountAddress(sess.Username, p.Email)
+	if err != nil {
+		s.redirectError(w, r, p, "access_denied", err.Error())
+		return
 	}
 	userID, err := s.st.UpsertUser(r.Context(), p.Issuer, subject)
 	if err == nil {

@@ -4,10 +4,6 @@
   "status": 200,
   "content_type": "application/json; charset=utf-8",
   "request": {
-    "using": [
-      "urn:ietf:params:jmap:core",
-      "urn:ietf:params:jmap:mail"
-    ],
     "methodCalls": [
       [
         "Mailbox/set",
@@ -23,6 +19,10 @@
         },
         "0"
       ]
+    ],
+    "using": [
+      "urn:ietf:params:jmap:core",
+      "urn:ietf:params:jmap:mail"
     ]
   },
   "response": {
@@ -31,17 +31,36 @@
         "Mailbox/set",
         {
           "accountId": "c",
-          "oldState": "sbi",
-          "newState": "sbm",
           "created": {
             "new": {
-              "id": "i"
+              "id": "i",
+              "myRights": {
+                "mayAddItems": true,
+                "mayCreateChild": true,
+                "mayDelete": true,
+                "mayReadItems": true,
+                "mayRemoveItems": true,
+                "mayRename": true,
+                "maySetKeywords": true,
+                "maySetMetadata": true,
+                "maySetSeen": true,
+                "mayShare": true,
+                "maySubmit": true
+              },
+              "role": null,
+              "sortOrder": 0,
+              "totalEmails": 0,
+              "totalThreads": 0,
+              "unreadEmails": 0,
+              "unreadThreads": 0
             }
-          }
+          },
+          "newState": "state-6",
+          "oldState": "state-5"
         },
         "0"
       ]
     ],
-    "sessionState": "606ebb50"
+    "sessionState": "state-1"
   }
 }
